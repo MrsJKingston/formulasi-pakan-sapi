@@ -158,7 +158,8 @@ st.markdown("""
     }
 </style>
 """, unsafe_allow_html=True)
-pin = st.sidebar.text_input("Masukkan PIN Akses", type="password")
+
+pin = st.sidebar.text_input("Masukkan PIN Akses", type="password", key="pin_akses_utama")
 if pin != st.secrets["PIN_AKSES"]:
     st.markdown("""
     <div class="hero-box">
@@ -191,14 +192,14 @@ def load_and_train():
 df_sapi, df_pakan, model = load_and_train()
 
 with st.sidebar:
-    st.markdown("### Parameter Ternak")
+    st.markdown("**Parameter Ternak**")
     bobot = st.slider("Bobot Badan Sapi (kg)", 150, 800, 400, step=10)
     gen = st.selectbox("Gen / Bangsa Sapi", sorted(df_sapi["Gen"].unique()))
     lingkungan = st.selectbox("Wilayah Malang Raya", sorted(df_sapi["Lingkungan"].unique()))
     jumlah_sapi = st.number_input("Jumlah Sapi di Kandang (ekor)", min_value=1, max_value=500, value=1)
 
     st.divider()
-    st.markdown("### Stok Pakan Lokal")
+    st.markdown("**Stok Pakan Lokal**")
     pakan_tersedia = st.multiselect(
         "Pilih minimal 1 Hijauan dan 1 Konsentrat:",
         df_pakan["Nama_Pakan"].tolist(),
@@ -236,4 +237,102 @@ with tab1:
         c = (sub["Harga_Rp_kg_Segar"] / (sub["BK_Persen"] / 100.0)).values
         pk = (sub["PK_Persen_BK"] / 100.0).values
         tdn = (sub["TDN_Persen_BK"] / 100.0).values
-        hijauan = (sub["Kategori"] == "Hijauan
+        hijauan = (sub["Kategori"] == "Hijauan").astype(float).values
+
+        A_ub = [-np.ones(len(sub)), np.ones(len(sub)), -pk, -tdn, -hijauan, hijauan]
+        b_ub = [-0.95 * bk_req, 1.05 * bk_req, -pk_req, -tdn_req, -0.40 * bk_req, 0.70 * bk_req]
+        bounds = [(0, 0.70 * bk_req) if k == "Hijauan" else (0, 0.60 * bk_req) for k in sub["Kategori"]]
+
+        res = linprog(c, A_ub=A_ub, b_ub=b_ub, bounds=bounds, method="highs")
+
+        if res.success:
+            sub["Takaran_BK_kg"] = np.round(res.x, 2)
+            sub["Takaran_Segar_kg"] = np.round(res.x / (sub["BK_Persen"] / 100.0), 2)
+            sub["Biaya_Rp"] = np.round(sub["Takaran_Segar_kg"] * sub["Harga_Rp_kg_Segar"]).astype(int)
+
+            hasil = sub[sub["Takaran_BK_kg"] > 0.05].copy()
+            total_segar = hasil["Takaran_Segar_kg"].sum()
+            total_biaya = hasil["Biaya_Rp"].sum()
+            hasil["Porsi_%"] = np.round((hasil["Takaran_Segar_kg"] / total_segar) * 100, 1)
+
+            k1, k2, k3, k4 = st.columns(4)
+            with k1:
+                with st.container(border=True):
+                    st.metric("Target Bahan Kering", f"{bk_req:.2f} kg", "per ekor / hari")
+            with k2:
+                with st.container(border=True):
+                    st.metric("Target Protein Kasar", f"{pk_req:.2f} kg", f"{(pk_req/bk_req)*100:.1f}% dari BK")
+            with k3:
+                with st.container(border=True):
+                    st.metric("Target Energi (TDN)", f"{tdn_req:.2f} kg", f"{(tdn_req/bk_req)*100:.1f}% dari BK")
+            with k4:
+                with st.container(border=True):
+                    st.metric(
+                        "Biaya Pakan / Hari",
+                        f"Rp {total_biaya:,}",
+                        f"Total {jumlah_sapi} ekor: Rp {total_biaya * jumlah_sapi:,}"
+                    )
+
+            col_kiri, col_kanan = st.columns([1.35, 1])
+
+            with col_kiri:
+                with st.container(border=True):
+                    st.subheader("Takaran Pakan Harian (Siap Timbang)")
+                    tampil = hasil[["Nama_Pakan", "Kategori", "Takaran_Segar_kg", "Takaran_BK_kg", "Porsi_%", "Biaya_Rp"]]
+                    st.dataframe(
+                        tampil,
+                        hide_index=True,
+                        column_config={
+                            "Nama_Pakan": "Bahan Pakan",
+                            "Takaran_Segar_kg": st.column_config.NumberColumn("Segar (kg)", format="%.2f kg"),
+                            "Takaran_BK_kg": st.column_config.NumberColumn("BK (kg)", format="%.2f kg"),
+                            "Porsi_%": st.column_config.ProgressColumn("Porsi Ransum", format="%.1f%%", min_value=0, max_value=100),
+                            "Biaya_Rp": st.column_config.NumberColumn("Biaya", format="Rp %d"),
+                        }
+                    )
+                    st.caption(f"Total berat pakan segar: {total_segar:.2f} kg / ekor / hari")
+
+                    csv_data = tampil.to_csv(index=False).encode("utf-8")
+                    st.download_button(
+                        label="Unduh Jadwal Takaran (CSV)",
+                        data=csv_data,
+                        file_name=f"ransum_{gen.split()[0]}_{bobot}kg.csv",
+                        mime="text/csv"
+                    )
+
+            with col_kanan:
+                with st.container(border=True):
+                    st.subheader("Visualisasi Komposisi (kg)")
+                    chart_df = hasil.set_index("Nama_Pakan")[["Takaran_Segar_kg", "Takaran_BK_kg"]]
+                    chart_df.columns = ["Berat Segar (kg)", "Bahan Kering (kg)"]
+                    st.bar_chart(chart_df, color=["#E295B5", "#8AC0E4"])
+
+                with st.container(border=True):
+                    st.subheader("Cek Kecukupan Nutrisi")
+                    bk_akt = hasil["Takaran_BK_kg"].sum()
+                    pk_akt = (hasil["Takaran_BK_kg"] * (hasil["PK_Persen_BK"] / 100.0)).sum()
+                    tdn_akt = (hasil["Takaran_BK_kg"] * (hasil["TDN_Persen_BK"] / 100.0)).sum()
+
+                    st.write(f"Bahan Kering (BK): {bk_akt:.2f} / {bk_req:.2f} kg")
+                    st.progress(min(bk_akt / bk_req, 1.0))
+                    st.write(f"Protein Kasar (PK): {pk_akt:.2f} / {pk_req:.2f} kg")
+                    st.progress(min(pk_akt / pk_req, 1.0))
+                    st.write(f"Energi (TDN): {tdn_akt:.2f} / {tdn_req:.2f} kg")
+                    st.progress(min(tdn_akt / tdn_req, 1.0))
+        else:
+            st.error("Kombinasi bahan pakan terpilih belum cukup memenuhi kebutuhan PK/TDN sapi ini. Tambahkan sumber protein tinggi seperti Ampas Tahu Segar, Pollard Gandum, atau Bungkil Kopra.")
+
+with tab2:
+    with st.container(border=True):
+        st.subheader("Referensi Kandungan Nutrisi dan Harga Pakan Lokal Malang")
+        st.dataframe(
+            df_pakan,
+            hide_index=True,
+            column_config={
+                "BK_Persen": st.column_config.NumberColumn("BK (%)", format="%.1f%%"),
+                "PK_Persen_BK": st.column_config.NumberColumn("PK (% BK)", format="%.1f%%"),
+                "TDN_Persen_BK": st.column_config.NumberColumn("TDN (% BK)", format="%.1f%%"),
+                "SK_Persen_BK": st.column_config.NumberColumn("SK (% BK)", format="%.1f%%"),
+                "Harga_Rp_kg_Segar": st.column_config.NumberColumn("Harga Segar", format="Rp %d/kg"),
+            }
+        )
