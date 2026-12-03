@@ -171,6 +171,17 @@ st.markdown("""
     }
 </style>
 """, unsafe_allow_html=True)
+# Keamanan PIN Akses
+pin = st.sidebar.text_input("Masukkan PIN Akses", type="password")
+if pin != st.secrets["PIN_AKSES"]:
+    st.markdown("""
+    <div class="hero-box">
+        <h1 class="hero-title">SmartFeed Malang: Akses Terbatas</h1>
+        <p class="hero-sub">Masukkan PIN Akses pada panel di sebelah kiri untuk membuka sistem formulasi ransum.</p>
+        <div class="hero-group">Kelompok B4 IPC Praktikum Nutrisi</div>
+    </div>
+    """, unsafe_allow_html=True)
+    st.stop()
 
 # 3. Load Dataset & Latih Model ML
 @st.cache_resource
